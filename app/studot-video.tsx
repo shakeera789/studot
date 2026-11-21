@@ -1,16 +1,24 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
 
 export default function IntroVideo() {
-  const [showIntro, setShowIntro] = useState(true);
+  const [showIntro, setShowIntro] = useState(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setShowIntro(false);
-    }, 5000);
+    const hasSeenIntro = sessionStorage.getItem("studotIntroSeen");
 
-    return () => clearTimeout(timer);
+    if (!hasSeenIntro) {
+      setShowIntro(true);
+      sessionStorage.setItem("studotIntroSeen", "true");
+
+      const timer = setTimeout(() => {
+        window.location.replace("/signup");
+      }, 5000);
+
+      return () => clearTimeout(timer);
+    }
   }, []);
 
   if (!showIntro) return null;

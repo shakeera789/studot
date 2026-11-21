@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { supabase } from "../../lib/supabase";
 const courses = [
   "Generative AI & Prompt Engineering",
   "Python & AI Development",
@@ -16,10 +17,11 @@ const courses = [
 
 export default function EnrollPage() {
   const [submitted, setSubmitted] = useState(false);
-
+const [isSubmitting, setIsSubmitting] = useState(false);
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
   e.preventDefault();
-
+  if (isSubmitting) return;
+setIsSubmitting(true);
   const form = e.currentTarget;
   const formData = new FormData(form);
 
@@ -28,32 +30,67 @@ export default function EnrollPage() {
     age: formData.get("age"),
     email: formData.get("email"),
     phone: formData.get("phone"),
+
     collegeName: formData.get("collegeName"),
     branch: formData.get("branch"),
     course: formData.get("course"),
   };
 
   try {
+    const { data: { user }, error: userError } =
+      await supabase.auth.getUser();
+
+    if (userError || !user) {
+      alert("Please log in to continue enrollment.");
+      return;
+    }
+
+    const enrollmentData = {
+      ...data,
+      userId: user.id,
+    };
+
     const response = await fetch(
   "https://script.google.com/macros/s/AKfycbzTv9Y0ARBDdz6aX0cFDnUG1dBL8h29Ozd9zMWoq0W_D51csrfXgvyu2_-7m7l0jTlUWQ/exec",
   {
     method: "POST",
-    body: JSON.stringify(data),
+    body: JSON.stringify(enrollmentData),
   }
 );
 
     const result = await response.json();
 
     if (result.success) {
+  const { error: enrollmentError } = await supabase
+    .from("student_enrollments")
+    .insert({
+      user_id: user.id,
+      student_id: result.studentId,
+      email: String(data.email),
+      course: String(data.course),
+      payment_status: "Pending",
+    });
+
+  if (enrollmentError) {
+    console.error(enrollmentError);
+    alert("Enrollment saved, but database connection failed. Please contact support.");
+   setIsSubmitting(false);
+    return;
+  }
+
   window.location.href = `/enroll/payment?course=${encodeURIComponent(
     String(data.course)
   )}`;
+
 } else {
+      setIsSubmitting(false);
       alert("Something went wrong. Please try again.");
     }
-  } catch (error) {
-    alert("Unable to submit your details. Please try again.");
-  }
+} catch (error) {
+  console.error("Enrollment error:", error);
+  setIsSubmitting(false);
+  alert("Unable to submit your details. Please try again.");
+}
 
   };
 
@@ -222,13 +259,15 @@ export default function EnrollPage() {
                 </select>
               </div>
 
+              
               {/* Submit */}
-              <button
-                type="submit"
-                className="w-full rounded-xl bg-sky-500 px-6 py-4 text-lg font-bold text-white shadow-lg transition hover:bg-sky-600 hover:shadow-xl"
-              >
-                Continue to Enrollment
-              </button>
+<button
+  type="submit"
+  disabled={isSubmitting}
+  className="w-full rounded-xl bg-sky-500 px-6 py-4 text-lg font-bold text-white shadow-lg transition hover:bg-sky-600 hover:shadow-xl disabled:cursor-not-allowed disabled:opacity-50"
+>
+  {isSubmitting ? "Submitting..." : "Continue to Enrollment"}
+</button>
 
               <p className="text-center text-xs text-slate-500">
                 Your details will be used only for Studot enrollment.
