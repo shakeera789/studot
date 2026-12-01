@@ -20,11 +20,14 @@ export default function Signup() {
 const { data, error } = await supabase.auth.signUp({
     email,
     password,
+   
     options: {
-      data: {
-        full_name: name,
-      },
-    },
+  
+        emailRedirectTo: "https://studot.vercel.app/home",
+  data: {
+    full_name: name,
+  },
+},
   });
 console.log("Signup response:", data, error);
   if (error) {
