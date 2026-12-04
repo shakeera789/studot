@@ -133,7 +133,7 @@ export async function POST(request: Request) {
 
   return NextResponse.json(
     {
-      error: error?.error?.description || error?.message || "Unable to create payment order.",
+      error: error?.error?.description || error?.message || JSON.stringify(error) || "Unable to create payment order.",
     },
     { status: 500 }
   );
