@@ -122,12 +122,20 @@ export async function POST(request: Request) {
       keyId: keyId,
       enrollmentId: enrollment.id,
     });
-  } catch (error) {
-    console.error("Razorpay order error:", error);
+  } 
+  catch (error: any) {
+  console.error("Payment order error:", {
+    message: error?.message,
+    statusCode: error?.statusCode,
+    description: error?.error?.description,
+    code: error?.error?.code,
+  });
 
-    return NextResponse.json(
-      { error: "Unable to create payment order." },
-      { status: 500 }
-    );
-  }
+  return NextResponse.json(
+    {
+      error: error?.error?.description || error?.message || "Unable to create payment order.",
+    },
+    { status: 500 }
+  );
+}
 }

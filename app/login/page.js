@@ -22,7 +22,22 @@ async function handleLogin(e) {
   }
 
   if (data.session) {
+  const { data: paidEnrollment, error } = await supabase
+    .from("student_enrollments")
+    .select("id")
+    .eq("user_id", data.session.user.id)
+    .eq("payment_status", "Paid")
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Could not check payment status:", error.message);
     window.location.href = "/home";
+  } else if (paidEnrollment) {
+    window.location.href = "/dashboard";
+  } else {
+    window.location.href = "/home";
+  }
   }
 }
 
