@@ -17,12 +17,24 @@ function PaymentContent() {
 
   const [scriptReady, setScriptReady] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [recoveryChecked, setRecoveryChecked] = useState(false);
   const [message, setMessage] = useState("");
   const [paid, setPaid] = useState(false);
-const [whatsappGroup, setWhatsappGroup] = useState<{
-  group_name: string;
-  invite_link: string;
-} | null>(null);
+  const [sheetsSynced, setSheetsSynced] = useState(false);
+
+  const [existingPaid, setExistingPaid] = useState<{
+    id: string;
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+  } | null>(null);
+
+  const [whatsappGroup, setWhatsappGroup] = useState<{
+    group_name: string;
+    invite_link: string;
+  } | null>(null);
+
+  // Load Razorpay checkout script.
   useEffect(() => {
     const script = document.createElement("script");
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
@@ -39,8 +51,114 @@ const [whatsappGroup, setWhatsappGroup] = useState<{
     };
   }, []);
 
+  // Find an existing paid enrollment for this student and course.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function checkExistingPayment() {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (!session) return;
+
+        const { data, error } = await supabase
+          .from("student_enrollments")
+          .select("id, razorpay_order_id, razorpay_payment_id")
+          .eq("user_id", session.user.id)
+          .eq("course", course)
+          .eq("payment_status", "Paid")
+          .not("razorpay_order_id", "is", null)
+          .not("razorpay_payment_id", "is", null)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (error) {
+          console.error("Existing payment lookup error:", error);
+          return;
+        }
+
+        if (!cancelled && data) {
+          setExistingPaid(data);
+        }
+      } catch (error) {
+        console.error("Existing payment check error:", error);
+      } finally {
+        if (!cancelled) {
+          setRecoveryChecked(true);
+        }
+      }
+    }
+
+    checkExistingPayment();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [course]);
+
+  // Retry Google Sheets synchronization for an existing payment.
+  const handleSyncPayment = async () => {
+    if (!existingPaid || isSyncing) return;
+
+    setIsSyncing(true);
+    setMessage("");
+
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session) {
+        throw new Error("Please log in again.");
+      }
+
+      const response = await fetch("/api/payment/verify-payment", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          enrollmentId: existingPaid.id,
+          razorpay_order_id: existingPaid.razorpay_order_id,
+          razorpay_payment_id: existingPaid.razorpay_payment_id,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Payment sync failed.");
+      }
+
+      setPaid(true);
+      setWhatsappGroup(result.whatsappGroup ?? null);
+      setSheetsSynced(result.sheetsSynced === true);
+
+      if (result.sheetsSynced) {
+        setMessage("Google Sheets updated successfully!");
+      } else {
+        setMessage(
+          "Payment is verified, but Google Sheets still needs attention. You can retry."
+        );
+      }
+    } catch (error) {
+      console.error("Payment sync error:", error);
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to sync payment. Please try again."
+      );
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   const handlePayment = async () => {
-    if (isLoading || !scriptReady) return;
+    if (isLoading || !scriptReady || !recoveryChecked) return;
 
     setIsLoading(true);
     setMessage("");
@@ -56,17 +174,14 @@ const [whatsappGroup, setWhatsappGroup] = useState<{
         return;
       }
 
-      const orderResponse = await fetch(
-        "/api/payment/create-order",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({ course }),
-        }
-      );
+      const orderResponse = await fetch("/api/payment/create-order", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ course }),
+      });
 
       const orderData = await orderResponse.json();
 
@@ -85,29 +200,25 @@ const [whatsappGroup, setWhatsappGroup] = useState<{
         prefill: {
           email: session.user.email || "",
         },
-        
-        
+
         config: {
-  display: {
-    blocks: {
-      banks: {
-        name: "UPI and Cards",
-        instruments: [
-          {
-            method: "upi",
+          display: {
+            blocks: {
+              banks: {
+                name: "UPI and Cards",
+                instruments: [
+                  { method: "upi" },
+                  { method: "card" },
+                ],
+              },
+            },
+            sequence: ["block.banks"],
+            preferences: {
+              show_default_blocks: false,
+            },
           },
-          {
-            method: "card",
-          },
-        ],
-      },
-    },
-    sequence: ["block.banks"],
-    preferences: {
-      show_default_blocks: false,
-    },
-  },
-},
+        },
+
         theme: {
           color: "#0ea5e9",
         },
@@ -138,9 +249,16 @@ const [whatsappGroup, setWhatsappGroup] = useState<{
                 verifyData.error || "Payment verification failed."
               );
             }
-setWhatsappGroup(verifyData.whatsappGroup ?? null);
+
+            setWhatsappGroup(verifyData.whatsappGroup ?? null);
             setPaid(true);
-            setMessage("Your payment has been verified successfully!");
+            setSheetsSynced(verifyData.sheetsSynced === true);
+
+            setMessage(
+              verifyData.sheetsSynced
+                ? "Your payment has been verified successfully!"
+                : "Payment verified. Google Sheets synchronization needs attention."
+            );
           } catch (error) {
             console.error(error);
             setMessage(
@@ -217,40 +335,62 @@ setWhatsappGroup(verifyData.whatsappGroup ?? null);
             </p>
           </div>
 
-          {paid ? (
+          {paid || existingPaid ? (
             <div className="mt-8 rounded-2xl bg-green-50 p-6 text-center">
               <div className="text-4xl">✓</div>
+
               <h2 className="mt-3 text-xl font-bold text-green-800">
-                Payment Successful!
+                Payment Already Recorded!
               </h2>
+
               <p className="mt-2 text-sm text-green-700">
-                Your payment is verified. Welcome to Studot!
+                Your existing payment is recorded in Studot. No new payment is required.
               </p>
-              {whatsappGroup?.invite_link?.startsWith("https://chat.whatsapp.com/") ? (
-  <div className="mt-6 rounded-2xl bg-sky-50 p-5">
-    <h3 className="font-bold text-slate-900">
-      Your WhatsApp Course Group
-    </h3>
 
-    <p className="mt-2 text-sm text-slate-600">
-      {whatsappGroup.group_name}
-    </p>
+              {existingPaid && !sheetsSynced && (
+                <button
+                  onClick={handleSyncPayment}
+                  disabled={isSyncing}
+                  className="mt-6 w-full rounded-xl bg-sky-500 px-6 py-4 font-bold text-white hover:bg-sky-600 disabled:opacity-50"
+                >
+                  {isSyncing
+                    ? "Checking Existing Payment..."
+                    : "Sync Existing Payment"}
+                </button>
+              )}
 
-    <a
-      href={whatsappGroup.invite_link}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="mt-4 inline-block rounded-xl bg-sky-500 px-6 py-3 font-bold text-white hover:bg-sky-600"
-    >
-      Join WhatsApp Group
-    </a>
-  </div>
-) : (
-  <p className="mt-4 text-sm text-slate-600">
-    Your payment is verified. Your WhatsApp group link will be available soon.
-    Please contact helpstudot@gmail.com.
-  </p>
-)}
+              {sheetsSynced && (
+                <p className="mt-4 text-sm font-semibold text-green-800">
+                  Google Sheets synchronization successful!
+                </p>
+              )}
+
+              {whatsappGroup?.invite_link?.startsWith(
+                "https://chat.whatsapp.com/"
+              ) ? (
+                <div className="mt-6 rounded-2xl bg-sky-50 p-5">
+                  <h3 className="font-bold text-slate-900">
+                    Your WhatsApp Course Group
+                  </h3>
+
+                  <p className="mt-2 text-sm text-slate-600">
+                    {whatsappGroup.group_name}
+                  </p>
+
+                  <a
+                    href={whatsappGroup.invite_link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-4 inline-block rounded-xl bg-sky-500 px-6 py-3 font-bold text-white hover:bg-sky-600"
+                  >
+                    Join WhatsApp Group
+                  </a>
+                </div>
+              ) : (
+                <p className="mt-4 text-sm text-slate-600">
+                  Your WhatsApp group link will be available soon. Please contact helpstudot@gmail.com.
+                </p>
+              )}
             </div>
           ) : (
             <>
@@ -258,6 +398,7 @@ setWhatsappGroup(verifyData.whatsappGroup ?? null);
                 <h2 className="font-bold text-slate-900">
                   Secure Payment
                 </h2>
+
                 <p className="mt-2 text-sm leading-6 text-slate-600">
                   Pay securely using UPI, cards, or Netbanking through Razorpay.
                 </p>
@@ -265,14 +406,16 @@ setWhatsappGroup(verifyData.whatsappGroup ?? null);
 
               <button
                 onClick={handlePayment}
-                disabled={!scriptReady || isLoading}
+                disabled={!scriptReady || isLoading || !recoveryChecked}
                 className="mt-8 w-full rounded-xl bg-sky-500 px-6 py-4 text-lg font-bold text-white shadow-lg transition hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isLoading
                   ? "Processing..."
-                  : scriptReady
-                    ? "Pay ₹3,000"
-                    : "Loading Payment Gateway..."}
+                  : !recoveryChecked
+                    ? "Checking Existing Enrollment..."
+                    : !scriptReady
+                      ? "Loading Payment Gateway..."
+                      : "Pay ₹3,000"}
               </button>
             </>
           )}
