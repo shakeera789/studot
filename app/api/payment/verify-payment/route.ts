@@ -45,10 +45,28 @@ async function updateGoogleSheet(
     throw new Error(result.error || "Google Sheets update failed.");
   }
 }
-  
 
+async function verifyCapturedPayment(
+  paymentId: string,
+  orderId: string,
+  keyId: string,
+  keySecret: string
+) {
+  const razorpay = new Razorpay({
+    key_id: keyId,
+    key_secret: keySecret,
+  });
 
-// NEW WHATSAPP GROUP FUNCTION
+  const payment = await razorpay.payments.fetch(paymentId);
+
+  return (
+    payment.order_id === orderId &&
+    payment.status === "captured" &&
+    payment.amount === 300000 &&
+    payment.currency === "INR"
+  );
+}
+
 async function getWhatsAppGroup(adminClient: any, course: string) {
   const { data, error } = await adminClient
     .from("course_whatsapp_groups")
@@ -85,12 +103,7 @@ export async function POST(request: Request) {
       razorpay_signature,
     } = await request.json();
 
-    if (
-      !enrollmentId ||
-      !razorpay_order_id ||
-      !razorpay_payment_id ||
-      !razorpay_signature
-    ) {
+    if (!enrollmentId || !razorpay_order_id || !razorpay_payment_id) {
       return NextResponse.json(
         { error: "Payment details are incomplete." },
         { status: 400 }
@@ -115,23 +128,6 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "Invalid login session." },
         { status: 401 }
-      );
-    }
-
-    const expectedSignature = createHmac("sha256", keySecret)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest("hex");
-
-    const signatureBuffer = Buffer.from(expectedSignature, "hex");
-    const receivedBuffer = Buffer.from(razorpay_signature, "hex");
-
-    if (
-      signatureBuffer.length !== receivedBuffer.length ||
-      !timingSafeEqual(signatureBuffer, receivedBuffer)
-    ) {
-      return NextResponse.json(
-        { error: "Payment signature verification failed." },
-        { status: 400 }
       );
     }
 
@@ -162,7 +158,8 @@ export async function POST(request: Request) {
       );
     }
 
-    // If already paid, retry the Google Sheets update if necessary.
+    // Already-paid payment: verify directly with Razorpay
+    // and retry Google Sheets without requiring the old signature.
     if (enrollment.payment_status === "Paid") {
       if (enrollment.razorpay_payment_id !== razorpay_payment_id) {
         return NextResponse.json(
@@ -170,10 +167,26 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-  const whatsappGroup = await getWhatsAppGroup(
-    adminClient,
-    enrollment.course
-  );
+
+      const isCaptured = await verifyCapturedPayment(
+        razorpay_payment_id,
+        razorpay_order_id,
+        keyId,
+        keySecret
+      );
+
+      if (!isCaptured) {
+        return NextResponse.json(
+          { error: "Payment could not be confirmed with Razorpay." },
+          { status: 400 }
+        );
+      }
+
+      const whatsappGroup = await getWhatsAppGroup(
+        adminClient,
+        enrollment.course
+      );
+
       try {
         await updateGoogleSheet(
           enrollment.student_id,
@@ -182,11 +195,11 @@ export async function POST(request: Request) {
         );
 
         return NextResponse.json({
-  success: true,
-  sheetsSynced: true,
-  whatsappGroup,
-  message: "Payment already verified and Google Sheets updated.",
-});
+          success: true,
+          sheetsSynced: true,
+          whatsappGroup,
+          message: "Payment already verified and Google Sheets updated.",
+        });
       } catch (sheetError) {
         console.error("Google Sheets sync error:", sheetError);
 
@@ -206,21 +219,42 @@ export async function POST(request: Request) {
       );
     }
 
-    const razorpay = new Razorpay({
-      key_id: keyId,
-      key_secret: keySecret,
-    });
+    // New payment: signature verification is compulsory.
+    if (
+      !razorpay_signature ||
+      !/^[a-fA-F0-9]{64}$/.test(razorpay_signature)
+    ) {
+      return NextResponse.json(
+        { error: "Payment signature is missing or invalid." },
+        { status: 400 }
+      );
+    }
 
-    const payment = await razorpay.payments.fetch(
-      razorpay_payment_id
-    );
+    const expectedSignature = createHmac("sha256", keySecret)
+      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+      .digest("hex");
+
+    const signatureBuffer = Buffer.from(expectedSignature, "hex");
+    const receivedBuffer = Buffer.from(razorpay_signature, "hex");
 
     if (
-      payment.order_id !== razorpay_order_id ||
-      payment.status !== "captured" ||
-      payment.amount !== 300000 ||
-      payment.currency !== "INR"
+      signatureBuffer.length !== receivedBuffer.length ||
+      !timingSafeEqual(signatureBuffer, receivedBuffer)
     ) {
+      return NextResponse.json(
+        { error: "Payment signature verification failed." },
+        { status: 400 }
+      );
+    }
+
+    const isCaptured = await verifyCapturedPayment(
+      razorpay_payment_id,
+      razorpay_order_id,
+      keyId,
+      keySecret
+    );
+
+    if (!isCaptured) {
       return NextResponse.json(
         { error: "Payment is not successfully captured." },
         { status: 400 }
@@ -248,10 +282,12 @@ export async function POST(request: Request) {
     if (!updatedEnrollment) {
       throw new Error("Enrollment payment status could not be confirmed.");
     }
-const whatsappGroup = await getWhatsAppGroup(
-  adminClient,
-  enrollment.course
-);
+
+    const whatsappGroup = await getWhatsAppGroup(
+      adminClient,
+      enrollment.course
+    );
+
     // Supabase is updated. Now synchronize Google Sheets.
     try {
       await updateGoogleSheet(
@@ -260,23 +296,20 @@ const whatsappGroup = await getWhatsAppGroup(
         razorpay_payment_id
       );
 
-      
       return NextResponse.json({
-  success: true,
-  sheetsSynced: true,
-  whatsappGroup,
-  message: "Payment verified and Google Sheets updated.",
-});
+        success: true,
+        sheetsSynced: true,
+        whatsappGroup,
+        message: "Payment verified and Google Sheets updated.",
+      });
     } catch (sheetError) {
       console.error("Google Sheets sync error:", sheetError);
 
-      // Payment remains verified in Supabase.
-      // A later verification retry can synchronize the sheet.
       return NextResponse.json({
         success: true,
         sheetsSynced: false,
         whatsappGroup,
-    message: "Payment verified, but Google Sheets needs a sync retry.",
+        message: "Payment verified, but Google Sheets needs a sync retry.",
       });
     }
   } catch (error) {
