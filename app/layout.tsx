@@ -15,6 +15,11 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Studot | Beyond the Degree",
   description: "Build practical, future-focused skills alongside your degree.",
+  icons: {
+    icon: "/studot-logo.png",
+    shortcut: "/studot-logo.png",
+    apple: "/studot-logo.png",
+  },
 };
 
 export default function RootLayout({
